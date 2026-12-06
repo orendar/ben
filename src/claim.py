@@ -1,3 +1,4 @@
+import contextvars
 import time
 import deck52
 import random
@@ -5,6 +6,25 @@ import numpy as np
 from collections.abc import Sequence
 from itertools import combinations
 from math import comb
+
+# Fork: gameapi seeds these per request (per greenlet under gevent), so a concurrent request
+# cannot reseed the generators another request's claim check is drawing from.
+_request_rngs = contextvars.ContextVar("claim_rngs", default=None)
+
+
+def seed_request(seed):
+    _request_rngs.set((random.Random(seed), np.random.RandomState(seed)))
+
+
+def _py_random():
+    rngs = _request_rngs.get()
+    return rngs[0] if rngs else random
+
+
+def _np_random():
+    rngs = _request_rngs.get()
+    return rngs[1] if rngs else np.random
+
 
 class Claimer:
 
@@ -122,7 +142,7 @@ class Claimer:
         n_possible_samples = min(n_samples, len(card_combinations))
 
         # Select unique samples without replacement
-        unique_combinations = random.sample(card_combinations, n_possible_samples)
+        unique_combinations = _py_random().sample(card_combinations, n_possible_samples)
 
         for combination in unique_combinations:
 
@@ -261,7 +281,7 @@ class Claimer:
         hands[seen_hand_indexes[1]] = deck52.deal_to_str(hands52[seen_hand_indexes[1]])
 
         for i in range(n_samples):
-            np.random.shuffle(hidden_cards)
+            _np_random().shuffle(hidden_cards)
             
             n_cards = len(hidden_cards) // 2
             hands[hidden_hand_indexes[0]] = deck52.deal_to_str(_hand_from_cards(52, hidden_cards[:n_cards]))
@@ -302,7 +322,7 @@ def _hidden_splits(hidden_cards, n_cards, n_samples):
         return list(combinations(hidden_cards, n_cards))
     splits = set()
     while len(splits) < n_samples:
-        splits.add(tuple(sorted(random.sample(hidden_cards, n_cards))))
+        splits.add(tuple(sorted(_py_random().sample(hidden_cards, n_cards))))
     return list(splits)
 
 class _Combinations(Sequence):

@@ -30,12 +30,13 @@ truly in parallel and each thread's context keeps a warm transposition table.
 The deprecated `set_max_threads` / `solve_all_boards` bindings are **not** used
 (and no longer exist in current `dds3`).
 
-## bridge-solver (the default where it is built)
+## bridge-solver (upstream's default; the fork's only with `BEN_DDS=bsolver`)
 
 Since 2026-11 `DDSolver` solves on **bridge-solver**
 ([BSalita/bridge-solver](https://github.com/BSalita/bridge-solver), branch
 `faster-search`, a fork of macroxue/bridge-solver) when its library is there, and
-on `dds3` otherwise. bridge-solver ships a single-file library with DDS 2.9's C API;
+on `dds3` otherwise. **This fork solves on `dds3` unless `BEN_DDS=bsolver`**, until
+bridge-solver is measured faster on the benchmark box. bridge-solver ships a single-file library with DDS 2.9's C API;
 `ddsolver/bsolver.py` calls it through `ctypes` (`SolveAllBoards` for a batch, on
 the library's own threads; `CalcDDtablePBN` + `Par` for par).
 
@@ -204,7 +205,7 @@ on bridge-solver against 27.9 s on bcalcdds, with the same cards played.
 |----------------|----------------------------------------|-------|
 | Windows x64    | `bin/BGA/windows/x64/dds.dll` (+ identical `bin/dds.dll`) | bridge-solver `dad3495` |
 | Windows ARM64  | `bin/BGA/windows/arm64/dds.dll`        | 3.1.0 (`671a4aa4`) |
-| Linux x64      | `bin/BGA/linux/x64/libdds.so` (+ identical `dds.dll`, `bin/libdds.so`) | bridge-solver `dad3495` |
+| Linux x64      | `bin/BGA/linux/x64/libdds.so` (+ identical `bin/libdds.so`; `dds.dll` is unused) | 3.1.0, the fork's build (`bin/BGA/linux/x64/README.txt`) |
 | Linux ARM64    | `bin/BGA/linux/arm64/libdds.so`        | bridge-solver `dad3495` |
 | macOS ARM64    | `bin/BGA/macos/arm64/libdds.2.9.0.dylib` (+ identical `bin/darwin/`) | bridge-solver `dad3495` (the file keeps its old name: BEN links `libdds.dylib` and `dds.dylib` to it) |
 

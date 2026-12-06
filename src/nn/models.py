@@ -581,7 +581,14 @@ class Models:
         models.use_cardbot = models.cardbot_use_declaring or models.cardbot_use_defending or models.cardbot_use_lead
         models.cardbot = None
         if any(models.cardbot_sides.values()):
-            from cardbot import CardbotConfig, CardbotEngine
+            try:
+                from cardbot import CardbotConfig, CardbotEngine
+            except ImportError as e:
+                if models.use_cardbot:
+                    raise
+                # Fork: onnxruntime is optional; without it this server plays only BEN
+                sys.stderr.write(f"cardbot not loaded ({e}): playEngine BENCB unavailable\n")
+                return models
             cb_cfg = CardbotConfig(
                 fast_suit=conf.get('cardbot', 'fast_suit', fallback='models/onnx/cardbot_v2_fast_suit.onnx'),
                 fast_nt=conf.get('cardbot', 'fast_nt', fallback='models/onnx/cardbot_v2_fast_nt.onnx'),

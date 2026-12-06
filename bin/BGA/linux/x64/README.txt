@@ -1,4 +1,4 @@
-BGADLL.so  BGADLL v0.9.9.3 release zip (github.com/ThorvaldAagaard/BGA), linux/x64.
+BGADLL.so  BGADLL v0.9.9.4 (BEN upstream 050b928d) (github.com/ThorvaldAagaard/BGA), linux/x64.
 libdds.so  github.com/dds-bridge/dds tag v3.1.0, library/src compiled with:
              g++ -O3 -std=c++20 -fPIC -pthread -DNDEBUG -w -I. -I<inc> -c, linked -shared
            (<inc> holds a symlink dds -> library/src).

@@ -112,6 +112,7 @@ import numpy as np
 from sample import Sample
 from util import get_play_status, get_singleton, get_possible_cards, calculate_seed
 from claim import Claimer
+import claim as claim_module
 
 dealer_enum = {'N': 0, 'E': 1, 'S': 2, 'W': 3}
 from colorama import Fore, Back, Style, init
@@ -740,6 +741,8 @@ from ddsolver.ddsolver import DDSolver
 dds_max_threads = configuration.getint('dds', 'dds_max_threads', fallback=0)
 dds = DDSolver(max_threads=dds_max_threads)
 print(f"DDSolver enabled. Version {dds.version()} Max threads {dds_max_threads}")
+import sample_jit
+print(f"Dealing with numba: {sample_jit.AVAILABLE}")
 
 log_file_path = os.path.join(config_path, 'logs')
 if not os.path.exists(log_file_path):
@@ -1116,11 +1119,11 @@ def deployment_manifest():
         import subprocess
         from nn.torch_config import runtime
         from pimc import BGADLL_Native
-        import sample_jit
         from ddsolver import ddsolver as ddsolver_module
-        git = lambda *a: subprocess.run(['git', *a], capture_output=True, text=True).stdout
+        root = pathlib.Path(configfile).resolve().parents[2]
+        git = lambda *a: subprocess.run(['git', *a], capture_output=True, text=True, check=True, cwd=root).stdout
         lib_dir = os.path.dirname(os.path.abspath(BGADLL_Native._lib_path))
-        weights = sorted(str(p) for p in pathlib.Path(configfile).resolve().parents[2].glob('models/torch/**/*.pt'))
+        weights = sorted(str(p) for p in root.glob('models/torch/**/*.pt'))
         if not weights:
             raise RuntimeError('no weights found for the deployment manifest')
         _manifest = {
@@ -1133,9 +1136,9 @@ def deployment_manifest():
             'weights_sha256': hashlib.sha256(''.join(p + _sha256(p) for p in weights).encode()).hexdigest(),
             **runtime(),
             'numpy': np.__version__,
-            # Environment, not commit: BEN_DDS picks the solver, numba only the dealing speed
-            'dd_backend': os.path.basename(ddsolver_module._BSOLVER_PATH) if ddsolver_module._BSOLVER_PATH else 'dds3',
-            'numba': sample_jit.AVAILABLE,
+            # BEN_DDS picks Ben's solver outside the commit; bridge-solver orders equal cards differently
+            'dd_backend': 'bsolver' if ddsolver_module._BSOLVER_PATH else 'dds3',
+            'dd_lib_sha256': _sha256(ddsolver_module._BSOLVER_PATH or getattr(getattr(ddsolver_module.dds3, '_dds3', ddsolver_module.dds3), '__file__')),
             'pimc_wait': models.pimc_wait,
             'pimc_max_threads': models.pimc_max_threads,
             'pimc_max_playouts': models.pimc_max_playouts,
@@ -1228,10 +1231,20 @@ def unknown_name_handler(e):
     return jsonify(error=str(e)), 400
 
 def seed_from_query():
-    # The claim check draws from the global generators: without this an answer depends on the requests before it.
+    # The claim check's generators: request-local, since another request can run while this one
+    # waits on a lock or a DD solve; the globals too, for anything else that draws from them.
     seed = calculate_seed(request.query_string.decode())
+    claim_module.seed_request(seed)
     stdlib_random.seed(seed)
     np.random.seed(seed)
+
+
+def request_sampler():
+    # A fresh row cache per request: torch scores a row differently in the last bit by batch,
+    # so a cache shared across requests made an answer depend on the requests before it.
+    own = copy.copy(sampler)
+    own.clear_sample_cache()
+    return own
 
 
 @app.errorhandler(BadRequest)
@@ -1240,6 +1253,7 @@ def bad_request_handler(e):
 
 @app.route('/bid')
 def bid():
+    sampler = request_sampler()
     try:
         seed_from_query()
         t_start = time.time()
@@ -1338,6 +1352,7 @@ def bid():
 
 @app.route('/lead')
 def lead():
+    sampler = request_sampler()
     try:
         seed_from_query()
         t_start = time.time()
@@ -1422,6 +1437,7 @@ def lead():
 @app.route('/play')
 @limiter.limit("10000/hour;100/minute", exempt_when=is_internal_request)
 def play():
+    sampler = request_sampler()
     try:
         seed_from_query()
         t_start = time.time()
@@ -1842,6 +1858,7 @@ def contract():
 
 @app.route('/claim')
 def claim():
+    sampler = request_sampler()
     try:
         t_start = time.time()
         claim = int(request.args.get("tricks"))
@@ -2007,6 +2024,7 @@ def autoplay():
         JSON with auction, play, contract, tricks, and score
         If bidding_only=True: JSON with auction, contract, declarer, opening_leader (no play)
     """
+    sampler = request_sampler()
     try:
         t_start = time.time()
         ModelTimer.reset()  # Reset timing stats for this request

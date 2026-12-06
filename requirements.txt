@@ -13,8 +13,7 @@ absl-py
 websockets>=15.0.1
 
 torch>=2.5
-# Optional: only the cardbot play engine (BENCB, [cardbot]) loads it
-onnxruntime
+# onnxruntime: install it only for the cardbot play engine (BENCB, [cardbot])
 grpcio-tools
 
 bottle
