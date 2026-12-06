@@ -139,6 +139,7 @@ are kept for one release.
 only when the server has loaded cardbot (`[cardbot]` in the configuration; `cardbot_default = False`
 loads it but plays `BEN` unless a request asks for `BENCB`). Both bid the same way.
 A server started with `--config config/BENCB.conf` plays `BENCB` by default: GIB-BBO bidding (GIB 2/1 as on BBO), and cardbot for the opening lead and every card, with PIMC off.
+`config/BEN-21GF-CB.conf` is BEN-21GF with cardbot playing: BEN-21GF's bidding, so its /bid caches pair with BEN-21GF's.
 
 `default_model` is the `model` that `/bid`, `/lead` and `/play` answers carry: the play engine, BEN's
 version and the system played, each the request's choice or else the default
