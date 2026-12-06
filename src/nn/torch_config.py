@@ -148,9 +148,11 @@ def runtime():
         return _broker.info()
     import torch
 
+    device = _device()
     return {
         "torch": torch.__version__,
-        "device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
+        # The device inference runs on: BEN_TORCH_DEVICE=cpu on a CUDA box is a different build
+        "device": torch.cuda.get_device_name(torch.device(device)) if device.startswith("cuda") else device,
     }
 
 
