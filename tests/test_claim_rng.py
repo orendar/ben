@@ -10,6 +10,12 @@ gevent = pytest.importorskip("gevent")
 import claim  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def no_generators_left_behind():
+    yield
+    claim.seed_request(None)
+
+
 def draws():
     py, npr = claim._py_random(), claim._np_random()
     cards = list(range(26))
@@ -35,6 +41,12 @@ def test_request_local_draws_equal_the_global_seeded_ones():
     expected = draws()
     claim.seed_request(1234)
     assert draws() == expected
+
+
+def test_no_seed_falls_back_to_the_process_generators():
+    claim.seed_request(5)
+    claim.seed_request(None)
+    assert claim._py_random() is random and claim._np_random() is np.random
 
 
 def test_interleaved_requests_draw_as_if_alone():

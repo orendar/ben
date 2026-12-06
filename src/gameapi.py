@@ -1064,6 +1064,7 @@ def keep_status_for_health_log(response):
 @app.teardown_request
 def count_request_out(exc=None):
     global requests_in_flight
+    claim_module.seed_request(None)
     if g.pop('counted_in_flight', False):
         requests_in_flight -= 1
     if 'health_id' in g:
@@ -1112,6 +1113,16 @@ def _sha256(path):
     return h.hexdigest()
 
 
+def dd_library_path(ddsolver_module):
+    """The native library that solves: bridge-solver's, or the extension behind dds3.SolverContext."""
+    if ddsolver_module._BSOLVER_PATH:
+        return ddsolver_module._BSOLVER_PATH
+    path = getattr(sys.modules.get(ddsolver_module.dds3.SolverContext.__module__), '__file__', None)
+    if not path:
+        raise RuntimeError('cannot locate the dds3 extension for the deployment manifest')
+    return path
+
+
 def deployment_manifest():
     # What this server is, for pairing and caching: the bidding canaries cannot see card play.
     global _manifest
@@ -1120,7 +1131,7 @@ def deployment_manifest():
         from nn.torch_config import runtime
         from pimc import BGADLL_Native
         from ddsolver import ddsolver as ddsolver_module
-        root = pathlib.Path(configfile).resolve().parents[2]
+        root = pathlib.Path(__file__).resolve().parents[1]
         git = lambda *a: subprocess.run(['git', *a], capture_output=True, text=True, check=True, cwd=root).stdout
         lib_dir = os.path.dirname(os.path.abspath(BGADLL_Native._lib_path))
         weights = sorted(str(p) for p in root.glob('models/torch/**/*.pt'))
@@ -1130,6 +1141,8 @@ def deployment_manifest():
             'commit': git('rev-parse', 'HEAD').strip(),
             'diff_sha256': hashlib.sha256(git('diff', 'HEAD', '--', '.', ':!logs').encode()).hexdigest(),
             'config': os.path.basename(configfile),
+            'opponent_config': os.path.basename(opponentfile) if opponentfile else None,
+            'opponent_config_sha256': _sha256(opponentfile) if opponentfile else None,
             'config_sha256': _sha256(configfile),
             'bgadll_sha256': _sha256(BGADLL_Native._lib_path),
             'libdds_sha256': _sha256(os.path.join(lib_dir, 'libdds.so')),
@@ -1138,7 +1151,7 @@ def deployment_manifest():
             'numpy': np.__version__,
             # BEN_DDS picks Ben's solver outside the commit; bridge-solver orders equal cards differently
             'dd_backend': 'bsolver' if ddsolver_module._BSOLVER_PATH else 'dds3',
-            'dd_lib_sha256': _sha256(ddsolver_module._BSOLVER_PATH or getattr(getattr(ddsolver_module.dds3, '_dds3', ddsolver_module.dds3), '__file__')),
+            'dd_lib_sha256': _sha256(dd_library_path(ddsolver_module)),
             'pimc_wait': models.pimc_wait,
             'pimc_max_threads': models.pimc_max_threads,
             'pimc_max_playouts': models.pimc_max_playouts,
@@ -1641,6 +1654,7 @@ def cuebidscores():
 @app.route('/cuebid', methods=['POST'])
 def cuebid():
     t_start = time.time()
+    sampler = request_sampler()
     # Override defaults as cuebids must finish 8 boards within 9 mins
     sampler.no_samples_when_no_search = True
     sampler.sample_boards_for_auction = 5000
@@ -1860,6 +1874,7 @@ def contract():
 def claim():
     sampler = request_sampler()
     try:
+        seed_from_query()
         t_start = time.time()
         claim = int(request.args.get("tricks"))
         # First we extract the hands and seat
@@ -2048,6 +2063,7 @@ def autoplay():
         hash_integer = calculate_seed(deal_str)
         print(f"[Autoplay] Setting seed based on deal hash: {hash_integer}")
         np.random.seed(hash_integer)
+        claim_module.seed_request(hash_integer)
         framework.set_seed(hash_integer)
 
         # This request's scoring, systems and carding, on a copy of the shared models

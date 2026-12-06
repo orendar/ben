@@ -13,7 +13,8 @@ _request_rngs = contextvars.ContextVar("claim_rngs", default=None)
 
 
 def seed_request(seed):
-    _request_rngs.set((random.Random(seed), np.random.RandomState(seed)))
+    # None: back to the process generators (between requests)
+    _request_rngs.set(None if seed is None else (random.Random(seed), np.random.RandomState(seed)))
 
 
 def _py_random():
