@@ -34,6 +34,29 @@ rejected every request with 444; gameapi now strips stray quotes itself.
 > **Tip:** If you get HTTP 444 "No Response" on every request, this is almost certainly
 > the cause. Check the logs for a "Rejected request from host" warning.
 
+### Behind a Reverse Proxy
+
+The web pages can reach the API through a reverse proxy or tunnel on the same origin as
+the site, as `https://<host>/gameapi/8085/bid`; gameapi drops the `/gameapi/<port>` prefix
+itself. Route that path to the API port unchanged.
+
+Rate limits are kept per visitor address. Behind a proxy every request arrives from the
+proxy's address, so name the proxy with `--trusted-proxies`; gameapi then takes the visitor
+from `CF-Connecting-IP` (Cloudflare) or `X-Forwarded-For`:
+
+```bash
+# Proxy or tunnel on the same machine
+python gameapi.py --allowed-hosts "*" --trusted-proxies "127.0.0.1,::1"
+
+# Proxy in another container on a Docker network
+python gameapi.py --allowed-hosts "*" --trusted-proxies "172.16.0.0/12"
+```
+
+The headers are believed only from those addresses. Without `--trusted-proxies` (the
+default) they are ignored, because anyone reaching the port directly could send
+`X-Forwarded-For: 127.0.0.1` and skip the limits. Name only the proxy, not a network the
+visitors themselves can come from.
+
 ## Common Parameters
 
 These parameters are used across multiple endpoints:
@@ -43,22 +66,25 @@ These parameters are used across multiple endpoints:
 | `hand` | Hand in PBN format (dots or underscores as separators) | `AK97543.K.T3.AK7` or `AK97543_K_T3_AK7` |
 | `seat` | Player position | `N`, `E`, `S`, `W` |
 | `dealer` | Dealer position | `N`, `E`, `S`, `W` |
-| `vul` | Vulnerability: `@V` = We vul, `@V` = They vul | `@v@V` (both vul), empty (none) |
+| `vul` | The table's vulnerability, the same whichever seat asks: `None` (or `-` or empty), `NS` (or `N-S`), `EW` (or `E-W`), `All` (or `Both`). Case does not matter. Any other value is answered 400 | `NS` |
 | `ctx` | Bidding context as concatenated 2-char bids | `1C--1S` = 1C-Pass-1S |
 | `dummy` | Dummy's hand in PBN format | `QJ87.A95.K63.T42` |
 | `played` | Cards played as concatenated 2-char cards | `SJSQSKSA` |
 | `matchtype` | Scoring type (the Seat Robot API name). `MP`, `matchpoint`, `matchpoints` or `pairs` is matchpoints, anything else IMPs. Absent: the server's start-up setting. It applies to this request only | `MP` or `IMP` |
 | `tournament`, `scoring` | Other names for `matchtype` (BEN's older one and Lia's), still accepted; `matchtype` wins when more than one is sent | `mp` or `imps` |
 | `ourSystem` | Bidding system for the side of `seat` (us and partner), from `playsSystems` in `GET /` | `SAYC` |
-| `theirSystem` | Bidding system the opponents play, from `readsSystems` in `GET /` | `BEN:LIA-21GF` |
+| `theirSystem` | Bidding system the opponents play, from `readsSystems` in `GET /` | `MortyAI` |
 | `ourCarding` | Our opening-lead carding, from `cardings` in `GET /` (see below) | `STANDARD-35` |
-| `theirCarding` | The opponents' carding. Accepted, but it changes nothing yet: BEN reads every lead with one rule table | `21GF-GIB` |
+| `theirCarding` | The opponents' carding. Accepted, but it changes nothing yet: BEN reads every lead with one rule table | `GIB-BBO` |
+| `playEngine` | BEN's own parameter: the card-play engine, from `playEngines` in `GET /`. `BEN` is BEN's own play, `BENCB` cardbot's | `BENCB` |
 | `board` | Board number, for the logs (`dealno` is the older name) | `7` |
 | `details` | Include extended information | `true` |
 
-The four system and carding parameters apply to one request only; without them the server plays
-what it was started with. They are accepted on `/bid`, `/lead`, `/play`, `/explain` and
-`/explain_auction`. A name the server does not know is answered with `400` and an `error` naming it.
+The four system and carding parameters and `playEngine` apply to one request only; without them the
+server plays what it was started with. They are accepted on `/bid`, `/lead`, `/play`, `/explain` and
+`/explain_auction`. Names are compared without regard to case, and the old names listed under
+`aliases` in `GET /` are still accepted. A name the server does not know is answered with `400` and
+an `error` naming it.
 
 | Carding | Opening-lead pips |
 |---------|-------------------|
@@ -86,16 +112,64 @@ Returns the systems and cardings a request may name, and what the server plays w
 
 ```json
 {
-  "name": "GIB as on BBO",
-  "playsSystems": ["21GF-GIB", "21GF", "SAYC"],
-  "readsSystems": ["21GF-GIB", "21GF", "SAYC", "BEN:LIA-21GF", "BEN:QPLUS-21GF", "BEN:WBRIDGE5-SAYC",
-                   "BEN:BLUECHIP-SAYC", "BEN:SHARK-SAYC", "BEN:ROBO-SAYC", "BEN:MBRIDGE"],
-  "cardings": ["21GF-GIB", "21GF", "SAYC", "BEN:LIA-21GF", "...", "STANDARD", "STANDARD-35"],
-  "defaults": {"ourSystem": "21GF-GIB", "theirSystem": "21GF-GIB", "ourCarding": "STANDARD-35", "theirCarding": "21GF-GIB"}
+  "name": "BEN 21GF",
+  "engine": "BEN", "version": "0.9.0.6",
+  "default_model": "BEN 0.9.0.6 BEN-21GF",
+  "cc": true, "carding": true,
+  "playsSystems": ["BEN-21GF", "GIB-BBO", "SAYC"],
+  "readsSystems": ["BEN-21GF", "GIB-BBO", "SAYC", "Brill", "GIB-21GF", "MortyAI", "Jethro", "Tenace",
+                   "BBA-21GF", "BBA-ZBridge", "BBA-Sayc", "LIA-21GF", "WBridge5-21GF", "BRL-Sayc",
+                   "Meadowlark", "QPlus-21GF", "Shark-Sayc", "MicroBridge", "Robo-Sayc", "Natural", "BlueChip-Sayc"],
+  "cardings": ["BEN-21GF", "GIB-BBO", "SAYC", "Brill", "...", "STANDARD", "STANDARD-35"],
+  "defaults": {"ourSystem": "BEN-21GF", "theirSystem": "BEN-21GF", "ourCarding": "STANDARD-35",
+               "theirCarding": "BEN-21GF", "playEngine": "BEN"},
+  "aliases": {"21GF": "BEN-21GF", "21GF-GIB": "GIB-BBO", "BRILL:OWN": "Brill", "BEN:LIA-21GF": "LIA-21GF",
+              "Pidgin": "Natural", "...": "..."},
+  "playEngines": {"BEN": "BEN's own card play: ...", "BENCB": "cardbot (bridge-bot BeliefNet worlds) plays the cards, ..."}
 }
 ```
 
-`BEN:` names are read with networks trained to imitate that robot; BEN cannot play them.
+A system is named after its BBA convention card (`BBA/CC/<name>.bbsa`), the names Brill's Match
+Control sends for each opponent. Robots BEN has no network for are read with the nearest one
+(`src/config/systems.conf` says which); BEN cannot play a system it only reads. `aliases` are the
+old names (`21GF-GIB`, `21GF`, `BEN:...`, `<ENGINE>:OWN`), each with the name it stands for; they
+are kept for one release.
+
+`playEngines` lists the card-play engines a request may choose with `playEngine`. `BENCB` is listed
+only when the server has loaded cardbot (`[cardbot]` in the configuration; `cardbot_default = False`
+loads it but plays `BEN` unless a request asks for `BENCB`). Both bid the same way.
+A server started with `--config config/BENCB.conf` plays `BENCB` by default: GIB-BBO bidding (GIB 2/1 as on BBO), and cardbot for the opening lead and every card, with PIMC off.
+
+`default_model` is the `model` that `/bid`, `/lead` and `/play` answers carry: the play engine, BEN's
+version and the system played, each the request's choice or else the default
+(`BENCB 0.9.0.6 GIB-BBO` for `playEngine=BENCB&ourSystem=21GF-GIB`). `cc` and `carding` say that the two requests below are served.
+
+### `/cc` - Convention Card
+
+`GET /cc?system=<name>` returns the BBA convention card (`.bbsa`, `text/plain`) of a system from
+`playsSystems`; without `system`, the default `ourSystem`'s. The file is the `cc` of that system in
+`src/config/systems.conf`. A system BEN does not play is a `404` with a JSON `error`.
+
+### `/carding` - Leads and Signals
+
+`GET /carding?carding=<name>` returns BEN's leads and signals as JSON, in the shape of the Seat Robot
+API's carding files, for a name from `cardings` (default: the default `ourCarding`). `STANDARD` and
+`STANDARD-35` describe their own pip rules; a system name describes the server's
+`lead_from_pips_nt`/`lead_from_pips_suit`. The description is generated from the rules in
+`carding.select_right_card`, so it follows a change to them. A field BEN has no rule for is `null`. An unknown
+name is a `404` with a JSON `error`.
+
+```json
+{
+  "carding": "STANDARD-35",
+  "leads": {
+    "suit":    {"fromAK": "ace", "touchingHonours": "top", "length": "thirdFifth", "fromDoubleton": "top", "...": "..."},
+    "notrump": {"fromAK": null, "touchingHonours": "top", "length": "fourthBestFromHonours", "...": "..."}
+  },
+  "signals": {"onPartnersLead": {"suit": "none", "notrump": "none"}, "...": "..."},
+  "reads": {"honourLeads": null, "lengthLeads": null, "attitude": false, "count": false}
+}
+```
 
 ### `/bid` - Get Bid Recommendation
 
@@ -108,7 +182,7 @@ Returns the recommended bid for a given hand and auction state.
 | `hand` | Yes | Your hand in PBN format |
 | `seat` | Yes | Your position (N/E/S/W) |
 | `dealer` | Yes | Dealer position (N/E/S/W) |
-| `vul` | Yes | Vulnerability string |
+| `vul` | Yes | Table vulnerability: `None`, `NS`, `EW` or `All` |
 | `ctx` | Yes | Current auction (can be empty for opening) |
 | `details` | No | Include candidates/samples if `true` |
 | `matchtype` | No | `MP` for matchpoint scoring (`tournament` is accepted as an older name) |
@@ -174,26 +248,31 @@ Returns the recommended opening lead after the auction.
 | `hand` | Yes | Your hand in PBN format |
 | `seat` | Yes | Your position (N/E/S/W) |
 | `dealer` | Yes | Dealer position |
-| `vul` | Yes | Vulnerability string |
+| `vul` | Yes | Table vulnerability: `None`, `NS`, `EW` or `All` |
 | `ctx` | Yes | Complete auction |
 | `details` | No | Include candidates/samples if `true` |
 
 **Example Request:**
 ```
-GET /lead?hand=KJ53.KJ7.AT92.K5&seat=W&dealer=N&vul=@v&ctx=1N--3N------
+GET /lead?hand=KJ53.KJ7.AT92.K5&seat=E&dealer=N&vul=NS&ctx=1N--3N------&details=true
 ```
+
+North opened 1NT and declares 3NT, so East is on lead. Without `details=true` only
+`card`, `who` and `quality` are returned.
 
 **Response:**
 ```json
 {
-  "card": "CA",
-  "who": "Simulation (MP)",
-  "quality": "Good",
-  "hcp": [7.7, 2.5, 12.4],
-  "shape": [0.8, 4.3, 4.2, 3.7, ...],
+  "card": "S3",
+  "who": "Simulation (IMP)",
+  "quality": "0.8635",
+  "hcp": [8.8, 0.5, 15.4],
+  "shape": [2.6, 2.9, 3.3, 4.2, 3.2, 3.7, 2.9, 3.2, 3.2, 3.4, 3.0, 3.4],
   "candidates": [
-    {"card": "CA", "insta_score": 0.325, "expected_tricks_sd": 5.28, "p_make_contract": 1.0, "expected_score_sd": 236},
-    {"card": "CK", "insta_score": 0.276, "expected_tricks_sd": 5.28, "p_make_contract": 1.0, "expected_score_sd": 236}
+    {"card": "Sx", "insta_score": 0.415, "p_make_contract": 0.23, "expected_score_imp": 0.57, "msg": ""},
+    {"card": "DT", "insta_score": 0.372, "p_make_contract": 0.22, "expected_score_imp": 0.19, "msg": ""},
+    {"card": "Dx", "insta_score": 0.08, "p_make_contract": 0.2, "expected_score_imp": -0.13, "msg": ""},
+    {"card": "Hx", "insta_score": 0.054, "p_make_contract": 0.18, "expected_score_imp": -0.64, "msg": ""}
   ],
   "samples": [...]
 }
@@ -213,7 +292,7 @@ Returns the recommended card to play during the card play phase.
 | `dummy` | Yes | Dummy's hand in PBN format |
 | `seat` | Yes | Your position (N/E/S/W) |
 | `dealer` | Yes | Dealer position |
-| `vul` | Yes | Vulnerability string |
+| `vul` | Yes | Table vulnerability: `None`, `NS`, `EW` or `All` |
 | `ctx` | Yes | Complete auction |
 | `played` | Yes | Cards played so far (concatenated) |
 | `details` | No | Include candidates/samples if `true` |
@@ -262,7 +341,7 @@ Verifies whether a claim of a certain number of tricks is valid.
 | `dummy` | Yes | Dummy's hand in PBN format |
 | `seat` | Yes | Your position (N/E/S/W) |
 | `dealer` | Yes | Dealer position |
-| `vul` | Yes | Vulnerability string |
+| `vul` | Yes | Table vulnerability: `None`, `NS`, `EW` or `All` |
 | `ctx` | Yes | Complete auction |
 | `played` | Yes | Cards played so far |
 
@@ -292,7 +371,7 @@ Plays a complete board with BEN handling all 4 positions for bidding and card pl
 | `deal` | Yes | PBN deal string (4 hands space-separated) |
 | `board` | No | Board number 1-16 for dealer/vul (default: 1) |
 | `dealer` | No | Override dealer (N/E/S/W) |
-| `vul` | No | Override vulnerability (None/NS/EW/Both) |
+| `vul` | No | Override vulnerability: `None`, `NS`, `EW` or `All` (`Both` also accepted) |
 
 **Example Request:**
 ```
@@ -329,7 +408,7 @@ Predicts the likely contract given two hands (for partnership simulation).
 | `hand` | Yes | First hand in PBN format |
 | `dummy` | Yes | Second hand in PBN format |
 | `seat` | Yes | Position of first hand |
-| `vul` | Yes | Vulnerability string |
+| `vul` | Yes | Table vulnerability: `None`, `NS`, `EW` or `All` |
 
 **Response:**
 ```json
@@ -391,6 +470,7 @@ Returns explanations for all bids in an auction.
 | `samples` | Sample hands generated for analysis |
 | `hcp` | HCP distribution estimates |
 | `shape` | Shape distribution estimates |
+| `model` | `/bid`, `/lead` and `/play`: the play engine, build and system that answered (see `default_model` in `GET /`) |
 
 ### Candidate Fields
 
@@ -443,7 +523,7 @@ print(r.json()["bid"])  # "2C" (strong)
 
 # East passes
 r = requests.get(f"{BASE}/bid", params={
-    "hand": "432.432.432.4322",
+    "hand": "432.432.432.6543",
     "seat": "E", "dealer": "N", "vul": "", "ctx": "2C"
 })
 print(r.json()["bid"])  # "PASS"
@@ -454,12 +534,12 @@ print(r.json()["bid"])  # "PASS"
 ```python
 r = requests.get(f"{BASE}/lead", params={
     "hand": "KJ53.KJ7.AT92.K5",
-    "seat": "W",
+    "seat": "E",
     "dealer": "N",
-    "vul": "@v",
+    "vul": "NS",
     "ctx": "2C--2D--2N--3N------"
 })
-print(r.json()["card"])  # e.g., "DA"
+print(r.json()["card"])  # e.g., "S3"
 ```
 
 ---

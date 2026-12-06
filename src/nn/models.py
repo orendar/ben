@@ -367,10 +367,14 @@ class Models:
 
         path_provider = IsolatedModelPathProvider(base_temp_storage_path=auto_selected_path)
         bidder_model = Bidder('bidder', path_provider.get_path(os.path.join(base_path, conf['bidding']['bidder'])), alert_supported=alert_supported)
+        opponent_path = conf['bidding']['bidder']
         if conf.has_section('bidding') and conf.get('bidding', 'opponent', fallback=None) not in ('none', None):
-            opponent_model = Bidder('opponent', path_provider.get_path(os.path.join(base_path, conf['bidding']['opponent'])),alert_supported=alert_supported)
+            opponent_path = conf['bidding']['opponent']
+        if os.path.normcase(os.path.normpath(opponent_path)) == os.path.normcase(os.path.normpath(conf['bidding']['bidder'])):
+            # The same network for both sides: share it rather than load it twice
+            opponent_model = bidder_model
         else:
-            opponent_model = Bidder('opponent', path_provider.get_path(os.path.join(base_path, conf['bidding']['bidder'])),alert_supported=alert_supported)
+            opponent_model = Bidder('opponent', path_provider.get_path(os.path.join(base_path, opponent_path)),alert_supported=alert_supported)
         if verbose:
             print(f"Loaded bidding models")
         contract_model=Contract(path_provider.get_path(os.path.join(base_path, conf['contract']['contract'])))
@@ -400,6 +404,7 @@ class Models:
         player_models=[
             BatchPlayer(name, path_provider.get_path(os.path.join(base_path, conf['cardplay'][name]))) for name in player_names
         ]
+        path_provider.release()     # every model is loaded: the temporary copies can go
 
         if verbose:
             print(f"loaded {len(player_models)} player models")
@@ -542,7 +547,63 @@ class Models:
         # Card play by the neural network alone: no double dummy, PIMC or SuitC. For measuring
         # the play models themselves; off by default.
         models.play_nn_only = conf.getboolean('cardplay', 'play_nn_only', fallback=False)
+        # Declarer on lead, best cards tied double dummy: prefer giving up the trick that must be
+        # lost now (from this trick, 1-13; 0 = off). See CardPlayer.prefer_losing_trick_now
+        models.lose_trick_early_from_trick = conf.getint('cardplay', 'lose_trick_early_from_trick', fallback=9)
         models.opponent_binfo_model = opponent_binfo_model
+        # Cardbot (bridge-bot / cardbot-framework): a card-play engine beside PIMC and ACE; off by default.
+        # It samples and solves its own worlds; BEN scores them as IMPs or matchpoints and may blend
+        # them with its own DD result, as it does with PIMC. use_cardbot = True is the original
+        # all-cardbot mode: leads too, and cardbot's own raw-score pick (no IMP/MP).
+        legacy = conf.getboolean('cardbot', 'use_cardbot', fallback=False)
+        models.cardbot_use_declaring = conf.getboolean('cardbot', 'cardbot_use_declaring', fallback=legacy)
+        models.cardbot_use_defending = conf.getboolean('cardbot', 'cardbot_use_defending', fallback=legacy)
+        models.cardbot_use_lead = conf.getboolean('cardbot', 'cardbot_use_lead', fallback=legacy)
+        models.cardbot_own_pick = conf.getboolean('cardbot', 'cardbot_own_pick', fallback=legacy)
+        models.cardbot_start_trick = conf.getint('cardbot', 'cardbot_start_trick', fallback=1)
+        models.cardbot_stop_trick = conf.getint('cardbot', 'cardbot_stop_trick', fallback=13)
+        models.cardbot_ben_dd_declaring = conf.getboolean('cardbot', 'cardbot_ben_dd_declaring', fallback=False)
+        models.cardbot_ben_dd_defending = conf.getboolean('cardbot', 'cardbot_ben_dd_defending', fallback=False)
+        models.cardbot_weight = conf.getfloat('cardbot', 'cardbot_weight', fallback=0.5)
+        models.cardbot_lead_carding = conf.getboolean('cardbot', 'cardbot_lead_carding', fallback=True)
+        if models.cardbot_own_pick and (models.cardbot_ben_dd_declaring or models.cardbot_ben_dd_defending):
+            raise ValueError("[cardbot] cardbot_own_pick cannot be blended with BEN's DD: set cardbot_ben_dd_declaring/defending = False")
+        # The play engine BENCB (the API's playEngine) is cardbot on the sides switched on above.
+        # cardbot_default = False loads cardbot for the requests that ask for BENCB, but plays as
+        # BEN (PIMC/ACE as configured) otherwise.
+        models.cardbot_sides = {side: getattr(models, f'cardbot_use_{side}') for side in ('declaring', 'defending', 'lead')}
+        if not conf.getboolean('cardbot', 'cardbot_default', fallback=True):
+            for side in models.cardbot_sides:
+                setattr(models, f'cardbot_use_{side}', False)
+        for side in ('declaring', 'defending'):
+            if getattr(models, f'cardbot_use_{side}') and (getattr(models, f'pimc_use_{side}') or getattr(models, f'ace_use_{side}')):
+                raise ValueError(f"[cardbot] cardbot_use_{side} and PIMC/ACE {side} are both on: turn one off")
+        models.use_cardbot = models.cardbot_use_declaring or models.cardbot_use_defending or models.cardbot_use_lead
+        models.cardbot = None
+        if any(models.cardbot_sides.values()):
+            from cardbot import CardbotConfig, CardbotEngine
+            cb_cfg = CardbotConfig(
+                fast_suit=conf.get('cardbot', 'fast_suit', fallback='models/onnx/cardbot_v2_fast_suit.onnx'),
+                fast_nt=conf.get('cardbot', 'fast_nt', fallback='models/onnx/cardbot_v2_fast_nt.onnx'),
+                belief_suit=conf.get('cardbot', 'belief_suit', fallback='models/onnx/cardbot_v2_belief_suit.onnx'),
+                belief_nt=conf.get('cardbot', 'belief_nt', fallback='models/onnx/cardbot_v2_belief_nt.onnx'),
+                worlds=conf.getint('cardbot', 'worlds', fallback=200),
+                pool=conf.getint('cardbot', 'pool', fallback=6),
+                auc_weight=conf.getfloat('cardbot', 'auc_weight', fallback=0.45),
+                auc_weight_opponents=(conf.getfloat('cardbot', 'auc_weight_opponents')
+                                      if conf.has_option('cardbot', 'auc_weight_opponents') else None),
+                mask_bidinfo=conf.get('cardbot', 'mask_bidinfo', fallback='off'),
+                belief_weight=conf.getfloat('cardbot', 'belief_weight', fallback=0.25),
+                play_weight=conf.getfloat('cardbot', 'play_weight', fallback=0.5),
+                play_floor=conf.getfloat('cardbot', 'play_floor', fallback=1e-3),
+                suit_belief_temp=conf.getfloat('cardbot', 'suit_belief_temp', fallback=2.0),
+                nt_belief_temp=conf.getfloat('cardbot', 'nt_belief_temp', fallback=1.0),
+                policy_blend=conf.getfloat('cardbot', 'policy_blend', fallback=0.04),
+                overrule_z=conf.getfloat('cardbot', 'overrule_z', fallback=-1.0),
+                overrule_margin=conf.getfloat('cardbot', 'overrule_margin', fallback=0.05),
+                ort_threads=conf.getint('cardbot', 'ort_threads', fallback=1),
+            )
+            models.cardbot = CardbotEngine(cb_cfg, base_path=base_path)
         return models
 
     @property
