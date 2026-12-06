@@ -746,7 +746,7 @@ print(f"Dealing with numba: {sample_jit.AVAILABLE}")
 
 log_file_path = os.path.join(config_path, 'logs')
 if not os.path.exists(log_file_path):
-    os.makedirs(log_file_path)
+    os.makedirs(log_file_path, exist_ok=True)
     print(f"Directory '{log_file_path}' created.")
 
 print(f"Setting seed = {seed}")
